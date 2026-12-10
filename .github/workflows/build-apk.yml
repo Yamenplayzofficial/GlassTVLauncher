@@ -1,0 +1,66 @@
+name: Build APK from ZIP
+
+on:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract ZIP (keeps folder structure)
+        id: extract
+        run: |
+          ZIP=$(ls ./*.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$ZIP" ]; then
+            echo "::error::No .zip file found in the repository root. Upload your project ZIP and run again."
+            exit 1
+          fi
+          echo "Extracting $ZIP"
+          mkdir -p _project
+          unzip -q -o "$ZIP" -d _project
+
+          # Pick the shallowest settings.gradle(.kts) so the right project root is used
+          SETTINGS=$(find _project -maxdepth 4 \( -name settings.gradle.kts -o -name settings.gradle \) \
+            | awk '{ print length($0) " " $0 }' | sort -n | head -n 1 | cut -d' ' -f2-)
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::No settings.gradle(.kts) found inside the ZIP."
+            exit 1
+          fi
+          DIR=$(dirname "$SETTINGS")
+          echo "Project root: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: ${{ steps.extract.outputs.dir }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --stacktrace --no-daemon
+          else
+            gradle assembleDebug --stacktrace --no-daemon
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: ${{ steps.extract.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
